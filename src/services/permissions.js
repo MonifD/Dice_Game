@@ -4,12 +4,14 @@
  *
  * Niveaux (du plus haut au plus bas) :
  *  4  SUPER_ADMIN : tout ; personne ne peut le modifier
- *  3  R5          : mêmes droits que le super admin (admin ou non). Un seul R5 à la fois (hors super admin) :
- *                   donner R5 à quelqu'un est une passation, l'ancien R5 redescend R4
+ *  3  R5          : mêmes droits que le super admin (admin ou non). Un seul R5 à la fois en plus du super admin
+ *                   (qui est R5 lui aussi, ne compte pas et ne change jamais) : donner R5 à quelqu'un est une
+ *                   passation, l'ancien R5 redescend R4. Le R5 est désigné par un R4 admin, le super admin
+ *                   ou le R5 actuel (jamais par un admin R3) : voir peutDonnerR5()
  *  2  R4 + ADMIN  : rangs R1..R4 et rôles (nommer / retirer des admins) + droits d'un admin
- *  1  ADMIN       : rangs R1..R4, bloquer / supprimer des comptes, quiz, modération du chat
+ *  1  ADMIN       : rangs R1..R4, bloquer / supprimer des comptes, modération du chat
  *                   (R3 minimum : un R1 ou un R2 ne peut pas être admin ; un ancien admin R1/R2 n'a aucun droit)
- *  0  joueurs (R4 / R5 sans admin : créer et mener des parties ; R1..R3 : joueurs simples)
+ *  0  joueurs (R4 / R5 sans admin : créer et mener des parties, questions du quiz ; R1..R3 : joueurs simples)
  *
  * On ne modifie que les comptes d'un niveau STRICTEMENT inférieur au sien, jamais le sien,
  * et on ne peut pas faire monter quelqu'un au-dessus de son propre niveau.
@@ -81,24 +83,42 @@ function peutModifierCompte(auteur, cible) {
 }
 
 /**
+ * Désigner le R5 (passation) : le super admin, le R5 actuel ou un R4 admin — jamais un admin R3.
+ * La cible peut être n'importe quel compte sauf soi-même, le super admin et le R5 actuel
+ * (un R4 admin peut donc désigner un autre R4 admin, même s'il ne peut pas modifier son compte autrement).
+ */
+function peutDonnerR5(auteur, cible) {
+  if (!auteur || !cible || auteur.actif === false || String(auteur.id) === String(cible.id)) return false;
+  if (estSuperAdmin(cible) || cible.rang === 'R5') return false;
+  return estSuperAdmin(auteur) || estR5(auteur) || (auteur.role === 'ADMIN' && auteur.rang === 'R4');
+}
+
+/**
  * Le compte cible peut-il recevoir ce rang / ce rôle de la part de l'auteur ?
  * Le niveau obtenu ne doit pas dépasser celui de l'auteur ; seuls le super admin et le R5 donnent R5.
  * @returns {string|null} message d'erreur, ou null si c'est permis
  */
 function refusChangement(auteur, cible, { rang = cible.rang, role = cible.role } = {}) {
+  if (estSuperAdmin(cible)) return 'Personne ne peut modifier le super admin.';
+  // désignation du R5 : règle à part (un R4 admin peut le faire, même si le R5 a plus de droits que lui)
+  if (rang === 'R5' && cible.rang !== 'R5') {
+    if (!peutDonnerR5(auteur, cible)) return 'Seuls les R4 admin, le R5 et le super admin peuvent désigner le R5.';
+    if (role !== cible.role) return 'Change le rôle séparément.';
+    return null;
+  }
   if (!peutModifierCompte(auteur, cible)) return 'Tu ne peux pas modifier ce compte.';
   if (role === 'ADMIN' && !peutEtreAdmin(rang)) return 'Un R1 ou un R2 ne peut pas être admin : passe-le d\'abord R3 ou plus.';
   if (role !== cible.role && !peutChangerRoles(auteur)) return 'Seuls les R4 admin, le R5 et le super admin nomment des admins.';
-  if (rang === 'R5' && rang !== cible.rang && !aDroitsSuperAdmin(auteur)) return 'Seuls le R5 et le super admin peuvent donner le rang R5.';
   if (niveau({ ...cible, rang, role }) > niveau(auteur)) return 'Tu ne peux pas donner plus de droits que les tiens.';
   return null;
 }
 
 /** Rangs que l'auteur peut proposer (pour l'affichage). */
-const rangsPossibles = (auteur) => (aDroitsSuperAdmin(auteur) ? ['R1', 'R2', 'R3', 'R4', 'R5'] : ['R1', 'R2', 'R3', 'R4']);
+const rangsPossibles = (auteur) => (estSuperAdmin(auteur) || estR5(auteur) || (auteur?.role === 'ADMIN' && auteur.rang === 'R4')
+  ? ['R1', 'R2', 'R3', 'R4', 'R5'] : ['R1', 'R2', 'R3', 'R4']);
 
 module.exports = {
   niveau, estSuperAdmin, estR5, peutEtreAdmin, estAdmin, aDroitsSuperAdmin, peutChangerRoles,
-  peutOrganiser, peutGererComptes, peutModifierCompte, refusChangement, rangsPossibles,
+  peutOrganiser, peutGererComptes, peutModifierCompte, refusChangement, rangsPossibles, peutDonnerR5,
   peutLancerObjet, peutMenerSalle, peutModifierDesignations, niveauComptes, peutGererCompte,
 };

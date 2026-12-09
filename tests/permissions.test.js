@@ -25,7 +25,7 @@ test('le R5 a les droits du super admin, même sans être admin', () => {
 
 test('le R4 admin change les rangs (jusqu\'à R4) et les rôles des comptes plus bas', () => {
   assert.ok(permis(R4A, J3, { role: 'ADMIN' }) && permis(R4A, A, { role: 'JOUEUR' }) && permis(R4A, J, { rang: 'R4' }));
-  assert.ok(!permis(R4A, J, { rang: 'R5' }), 'pas de R5');
+  assert.ok(permis(R4A, J, { rang: 'R5' }), 'le R4 admin désigne le R5');
   assert.ok(!p.peutModifierCompte(R4A, R5) && !p.peutModifierCompte(R4A, R4A2), 'ni le R5 ni un autre R4 admin');
   assert.ok(!p.aDroitsSuperAdmin(R4A), 'pas les journaux');
 });
@@ -80,4 +80,19 @@ test('mot de passe temporaire et suppression : R4 < R5 < admin < super admin', (
   assert.ok(p.peutGererCompte(SA, R5A) && !p.peutGererCompte(R5A, SA));
   assert.ok([J, R4, R5, A, SA].every((x) => !p.peutGererCompte(x, x)), 'jamais son propre compte');
   assert.ok(!p.peutGererCompte(J3, J), 'un membre simple ne gère pas de compte');
+});
+
+test('R5 : un seul en plus du super admin ; désigné par un R4 admin, le super admin ou le R5 actuel', () => {
+  const R4n = { id: 30, role: 'JOUEUR', rang: 'R4' };
+  assert.ok(p.peutDonnerR5(R4A, R4n) && p.peutDonnerR5(R4A, J3), 'R4 admin');
+  assert.ok(p.peutDonnerR5(R4A, R4A2), 'un R4 admin peut désigner un autre R4 admin R5');
+  assert.ok(p.peutDonnerR5(SA, R4n) && p.peutDonnerR5(R5, R4n), 'super admin, R5 actuel (passation)');
+  assert.ok(!p.peutDonnerR5(A, R4n) && !permis(A, R4n, { rang: 'R5' }), 'pas un admin R3');
+  assert.ok(!p.peutDonnerR5(R4, J3), 'pas un R4 sans admin');
+  assert.ok(!p.peutDonnerR5(R4A, R4A), 'pas soi-même');
+  assert.ok(!p.peutDonnerR5(R4A, SA) && !p.peutDonnerR5(R5, SA), 'le super admin ne change jamais');
+  assert.ok(!p.peutDonnerR5(R4A, R5), 'déjà R5');
+  assert.ok(!permis(R4A, R5, { rang: 'R4' }), 'un R4 admin ne descend pas le R5 directement (seulement par passation)');
+  assert.ok(!permis(R5, SA, { rang: 'R4' }) && !permis(SA, SA, { rang: 'R4' }), 'personne ne descend le super admin');
+  assert.ok(p.rangsPossibles(R4A).includes('R5') && !p.rangsPossibles(A).includes('R5'));
 });

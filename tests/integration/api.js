@@ -81,6 +81,8 @@ function verifier(nom, condition, detail = '') {
   verifier('« Pour s\'amuser » : pas de jour J', partieAmusement.objet === 'AMUSEMENT' && partieAmusement.dateObjet === null);
   r = await req('GET', '/api/admin/joueurs', { jeton });
   verifier('un R1 n\'a pas accès à l\'administration (403)', r.statut === 403, `statut ${r.statut}`);
+  r = await req('GET', '/api/admin/questions', { jeton });
+  verifier('un R1 ne gère pas les questions du quiz (403)', r.statut === 403, `statut ${r.statut}`);
   r = await req('PUT', '/api/designations', { jeton, corps: { objet: 'VIP', jour: DEMAIN, joueurId: null } });
   verifier('un membre simple ne modifie pas les désignations (403)', r.statut === 403, `statut ${r.statut}`);
 
@@ -104,7 +106,16 @@ function verifier(nom, condition, detail = '') {
   r = await req('GET', '/api/admin/joueurs', { jeton });
   verifier('un R4 voit les comptes (mot de passe temporaire, suppression)', r.statut === 200 && Array.isArray(r.json.joueurs), `statut ${r.statut}`);
   r = await req('GET', '/api/admin/questions', { jeton });
-  verifier('un R4 (non admin) n\'a pas les questions du quiz (403)', r.statut === 403, `statut ${r.statut}`);
+  verifier('un R4 (non admin) gère les questions du quiz', r.statut === 200 && Array.isArray(r.json.questions), `statut ${r.statut}`);
+  r = await req('POST', '/api/admin/questions', { jeton, corps: { question: 'Question de test CI ?', choix: ['Oui', 'Non'], bonneReponse: 0, categorie: 'Last War' } });
+  verifier('un R4 ajoute une question', r.statut === 201, `statut ${r.statut}`);
+  const qid = r.json.question.id;
+  r = await req('PUT', `/api/admin/questions/${qid}`, { jeton, corps: { question: 'Question de test CI modifiée ?', choix: ['Oui', 'Non', 'Peut-être'], bonneReponse: 2 } });
+  verifier('un R4 modifie une question', r.statut === 200 && r.json.question.choix.length === 3, `statut ${r.statut}`);
+  r = await req('DELETE', `/api/admin/questions/${qid}`, { jeton });
+  verifier('un R4 supprime une question', r.statut === 200, `statut ${r.statut}`);
+  r = await req('PATCH', `/api/admin/joueurs/${enBase.id}/actif`, { jeton, corps: { actif: false } });
+  verifier('un R4 (non admin) ne bloque toujours pas de compte (403)', r.statut === 403, `statut ${r.statut}`);
 
   // super admin
   r = await req('POST', '/api/auth/connexion', { corps: { pseudo: process.env.SUPER_ADMIN_PSEUDO, motDePasse: process.env.SUPER_ADMIN_MOT_DE_PASSE } });
@@ -147,7 +158,14 @@ function verifier(nom, condition, detail = '') {
   r = await req('PATCH', `/api/admin/joueurs/${b.id}/role`, { jeton: a.jeton, corps: { role: 'JOUEUR' } });
   verifier('un R4 admin retire un admin', r.statut === 200 && r.json.joueur.role === 'JOUEUR', `statut ${r.statut}`);
   r = await req('PATCH', `/api/admin/joueurs/${b.id}/rang`, { jeton: a.jeton, corps: { rang: 'R5' } });
-  verifier('un R4 admin ne donne pas R5 (403)', r.statut === 403, `statut ${r.statut}`);
+  verifier('un R4 admin désigne le R5', r.statut === 200 && r.json.joueur.rang === 'R5', `statut ${r.statut} ${JSON.stringify(r.json)}`);
+  r = await req('PATCH', `/api/admin/joueurs/${b.id}/rang`, { jeton: a.jeton, corps: { rang: 'R4' } });
+  verifier('mais il ne peut pas le redescendre directement (403)', r.statut === 403, `statut ${r.statut}`);
+  const sa = await prisma.joueur.findFirst({ where: { role: 'SUPER_ADMIN' } });
+  verifier('le super admin reste R5 (il ne compte pas dans le R5 unique)', sa.rang === 'R5');
+  r = await req('PATCH', `/api/admin/joueurs/${sa.id}/rang`, { jeton: b.jeton, corps: { rang: 'R4' } });
+  verifier('personne ne peut modifier le super admin (403)', r.statut === 403, `statut ${r.statut}`);
+  await prisma.joueur.update({ where: { id: b.id }, data: { rang: 'R3' } }); // remis pour la suite du test
   r = await req('GET', '/api/admin/journaux', { jeton: a.jeton });
   verifier('un R4 admin n\'a pas les journaux (403)', r.statut === 403, `statut ${r.statut}`);
   r = await req('PATCH', `/api/admin/joueurs/${b.id}/rang`, { jeton: admin, corps: { rang: 'R5' } });

@@ -74,7 +74,7 @@
 
       // ------------------------------------------------ onglets selon les droits
       const onglets = [['comptes', LW.estAdmin(moi) ? 'Comptes & rangs' : 'Comptes', true],
-        ['questions', 'Questions du quiz', LW.estAdmin(moi)], ['journaux', 'Journaux', LW.aDroitsSuperAdmin(moi)]].filter((o) => o[2]);
+        ['questions', 'Questions du quiz', true], ['journaux', 'Journaux', LW.aDroitsSuperAdmin(moi)]].filter((o) => o[2]);
       $('#onglets').innerHTML = onglets.map(([id, t]) => `<button data-onglet="${id}">${t}</button>`).join('');
       const charges = {};
       const ouvrir = (id) => {
@@ -90,7 +90,7 @@
       const RANGS = ['R1', 'R2', 'R3', 'R4', 'R5'];
       let recherche = '';
       $('#aide-comptes').textContent = (LW.estAdmin(moi)
-        ? 'Les nouveaux comptes sont R1. Le R5 (un seul) a les droits du super admin : donner R5 à quelqu\'un fait redescendre l\'ancien R5 en R4. Les R4 admin peuvent nommer des admins. Un R1 ou un R2 ne peut pas être admin. '
+        ? 'Les nouveaux comptes sont R1. Il y a un seul R5 en plus du super admin (qui reste R5 et ne peut pas être modifié) : il est désigné par un R4 admin, le super admin ou le R5 actuel, et l\'ancien R5 redescend R4. Les R4 admin peuvent nommer des admins. Un R1 ou un R2 ne peut pas être admin. '
         : '') + '🔑 donne un mot de passe temporaire (le membre devra le changer à sa prochaine connexion ; le mot de passe actuel n\'est jamais visible). Un R4 ne gère ni les R5 ni les admins ; un R5 ne gère pas les admins ; personne ne peut supprimer son propre compte.';
 
       /** Petite fenêtre (confirmation ou saisie) : résout avec la valeur saisie, true, ou null si annulé. */
@@ -123,7 +123,10 @@
             : `<span class="muet" ${droits.roles && m ? 'title="Un R1 ou un R2 ne peut pas être admin"' : ''}>Joueur</span>`;
           return `<tr class="${j.id === moi.id ? 'moi' : ''}">
             <td><b>${echapper(j.pseudo)}</b></td>
-            <td>${m ? `<select data-rang="${j.id}" data-actuel="${j.rang}" style="width:auto;padding:6px">${RANGS.filter((r) => droits.rangs.includes(r) || r === j.rang).map((r) => `<option ${r === j.rang ? 'selected' : ''}>${r}</option>`).join('')}</select>` : `<span class="badge or">${j.rang}</span>`}</td>
+            <td>${m || j.peutR5 ? `<select data-rang="${j.id}" data-actuel="${j.rang}" style="width:auto;padding:6px">${RANGS
+              // rangs proposés : ceux que je peux donner ; R5 seulement si je peux désigner ce joueur R5 ; sans droit de modifier le compte : son rang ou R5
+              .filter((r) => r === j.rang || (r === 'R5' ? j.peutR5 : m && droits.rangs.includes(r)))
+              .map((r) => `<option ${r === j.rang ? 'selected' : ''}>${r}</option>`).join('')}</select>` : `<span class="badge or">${j.rang}</span>`}</td>
             <td>${role}</td><td>${j.victoires}</td><td class="muet petit">${LW.date(j.dateInscription)}</td>
             <td>${j.actif ? '<span class="badge vert">Actif</span>' : '<span class="badge rouge">Bloqué</span>'}</td>
             <td>${m || j.gerable ? `<div class="ligne" style="gap:4px;flex-wrap:nowrap">
@@ -136,7 +139,11 @@
           // un seul R5 : confirmer la passation (l'ancien R5 redescend R4 ; si c'est moi, je perds les droits du R5)
           if (!LW.peutEtreAdmin(s.value) && joueursParId[s.dataset.rang]?.role === 'ADMIN'
             && !confirm(`Un ${s.value} ne peut pas être admin : il perdra le rôle admin. Continuer ?`)) { s.value = s.dataset.actuel; return; }
-          if (s.value === 'R5' && !confirm(`Donner le rang R5 ? Il n'y a qu'un seul R5 : l'actuel R5${moi.rang === 'R5' && moi.role !== 'SUPER_ADMIN' ? ' (toi)' : ''} redescendra R4.`)) { s.value = s.dataset.actuel; return; }
+          if (s.value === 'R5') {
+            const actuel = joueurs.find((x) => x.rang === 'R5' && x.role !== 'SUPER_ADMIN');
+            const qui = actuel ? (actuel.id === moi.id ? 'toi' : actuel.pseudo) : null;
+            if (!confirm(`Désigner ${joueursParId[s.dataset.rang]?.pseudo} R5 ? Il n'y a qu'un seul R5 en plus du super admin${qui ? ` : l'actuel R5 (${qui}) redescendra R4` : ''}.`)) { s.value = s.dataset.actuel; return; }
+          }
           const jeTransmets = s.value === 'R5' && moi.rang === 'R5' && moi.role !== 'SUPER_ADMIN';
           action(`/api/admin/joueurs/${s.dataset.rang}/rang`, 'PATCH', { rang: s.value }, 'Rang mis à jour.')
             .then((ok) => { if (ok && jeTransmets) setTimeout(() => location.reload(), 800); }); // mes droits ont changé

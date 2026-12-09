@@ -37,7 +37,7 @@ last_war/
 │   ├── jeux.html              catégories de jeux, lancement d'une partie (objet, jour J, paramètres)
 │   ├── salle.html             salle de jeu (attente, tour, résultats, gagnant)
 │   ├── historique.html        désignations à venir (+ modification), parties, journal des désignations, classement
-│   ├── admin.html             comptes (mot de passe temporaire, suppression), rangs, quiz, journaux
+│   ├── admin.html             comptes (mot de passe temporaire, suppression), rangs, questions du quiz (R4, R5, admins), journaux
 │   ├── css/style.css
 │   └── js/ commun.js (API, session, socket) · salle.js (moteur d'affichage) · ui-jeux.js (composants) · chat.js
 ├── src/
@@ -85,15 +85,19 @@ last_war/
 | Lancer pour le Conducteur / VIP, mener toutes les salles | | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Modifier / retirer un Conducteur ou un VIP à la main | | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Mot de passe temporaire, supprimer un compte (voir ci-dessous) | | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Rangs R1–R4, bloquer, quiz, muet | | | ✅ | ✅ | ✅ | ✅ |
+| Questions du quiz (ajouter, modifier, supprimer) | | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Rangs R1–R4, bloquer, muet | | | ✅ | ✅ | ✅ | ✅ |
 | Nommer / retirer des admins | | | | ✅ | ✅ | ✅ |
-| Donner le rang R5, journaux | | | | | ✅ | ✅ |
+| Désigner le R5 (passation) | | | | ✅ | ✅ | ✅ |
+| Journaux | | | | | ✅ | ✅ |
 
 Niveaux : super admin (4) > R5 (3, admin ou non) > R4 admin (2) > admin (1) > joueurs (0).
 On ne modifie que les comptes d'un niveau **strictement inférieur** au sien, jamais le sien, et on ne peut pas
 donner un niveau supérieur au sien. Personne ne peut modifier le super admin. **Un R1 ou un R2 ne peut pas être admin**
-(un admin descendu R1/R2 perd le rôle). **Un seul R5** (hors super admin) :
-donner R5 est une passation, l'ancien R5 redescend R4 (journal `passation_r5`). Un compte bloqué est déconnecté
+(un admin descendu R1/R2 perd le rôle). **Un seul R5 en plus du super admin** (le super admin est R5 lui aussi, ne compte
+pas et ne peut jamais être modifié) : le R5 est désigné par un **R4 admin**, le super admin ou le R5 actuel (jamais par
+un admin R3) ; c'est une passation, l'ancien R5 redescend R4 (journal `passation_r5`). Un R4 admin ne peut pas
+redescendre le R5 directement : seulement en désignant quelqu'un d'autre (`peutDonnerR5`). Un compte bloqué est déconnecté
 immédiatement.
 
 **Mot de passe temporaire et suppression de compte** (`peutGererCompte`) suivent leur propre ordre :
