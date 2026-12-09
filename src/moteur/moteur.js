@@ -8,6 +8,10 @@
  * Il ne connaît RIEN des règles d'un mini-jeu : il appelle l'interface du module
  * (voir src/minijeux/index.js).
  *
+ * Jeux « libres » (module.libre = true, ex. Loup-Garou) : après la salle d'attente, le moteur délègue tout
+ * le déroulé au module (phase « jeu ») : actions, échéances, fin. Chaque joueur reçoit en plus SA vue privée
+ * (« jeu:prive », envoyée seulement à lui), et les salons de discussion suivent les droits donnés par le module.
+ *
  * État et multi-instances
  * -----------------------
  * Tout l'état est dans le stockage partagé (Redis), jamais seulement en mémoire :
@@ -27,6 +31,8 @@ const departage = require('./departage');
 const { validerParametres } = require('./parametres');
 const { ErreurJeu, rng } = require('./outils');
 const perms = require('../services/permissions');
+const jourDeJeu = require('../services/jour');
+const designations = require('../services/designations');
 
 const GRACE_MS = 600; // tolérance réseau après la fin du chrono
 const DELAI_DERNIER_COUP_MS = 2000; // quand tout le monde a joué : on laisse voir le dernier coup (ex. dé qui roule) avant les résultats
@@ -34,20 +40,19 @@ const MAX_REJEUX = 5; // au 5e rejeu consécutif d'un même tour, on passe en mo
 const TTL_ACTIONS_S = 6 * 3600;
 const TTL_SALLE_TERMINEE_S = 12 * 3600;
 const ALPHABET_CODE = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-const OBJETS = ['CONDUCTEUR', 'VIP']; // objet de la partie : ce que le gagnant obtient
+const OBJETS = ['CONDUCTEUR', 'VIP', 'AMUSEMENT']; // objet de la partie : ce que le gagnant obtient (AMUSEMENT = « Pour s'amuser »)
+const OBJETS_DESIGNATION = ['CONDUCTEUR', 'VIP']; // objets qui désignent le gagnant pour un jour J
 
-/** Date du jour à Paris, au format AAAA-MM-JJ. */
-const aujourdhui = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Paris' });
+/** Jour de jeu en cours (« AAAA-MM-JJ ») : un jour commence à 3h00, heure de Paris. */
+const { aujourdhui } = jourDeJeu;
 
-/** Vérifie la date d'application (« AAAA-MM-JJ », entre 7 jours avant et 1 an après aujourd'hui). */
+/** Vérifie le jour J (« AAAA-MM-JJ », d'aujourd'hui à 1 an : jamais dans le passé). */
 function validerDateObjet(d) {
   const s = String(d || '');
-  const date = new Date(`${s}T00:00:00Z`);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== s) {
-    throw new ErreurJeu('Choisis la date à laquelle le gagnant sera Conducteur ou VIP.');
-  }
-  const ecartJours = (date - new Date(`${aujourdhui()}T00:00:00Z`)) / 86400000;
-  if (ecartJours < -7 || ecartJours > 366) throw new ErreurJeu('La date du Conducteur / VIP doit être proche d\'aujourd\'hui.');
+  if (!jourDeJeu.estJour(s)) throw new ErreurJeu('Choisis la date du jour J : le jour où le gagnant sera Conducteur ou VIP.');
+  const ecart = jourDeJeu.ecartJours(aujourdhui(), s);
+  if (ecart < 0) throw new ErreurJeu('Le jour J ne peut pas être dans le passé.');
+  if (ecart > 366) throw new ErreurJeu('Le jour J doit être dans moins d\'un an.');
   return s;
 }
 
@@ -114,6 +119,13 @@ class Moteur {
     return j;
   }
 
+  /** Mener une salle : son organisateur, ou un R4 / R5 / admin (données FRAÎCHES de la base). */
+  async exigerMeneur(auteurId, code) {
+    const [j, etat] = await Promise.all([prisma.joueur.findUnique({ where: { id: Number(auteurId) } }), this.exigerSalle(code)]);
+    if (!perms.peutMenerSalle(j, etat.organisateur.id)) throw new ErreurJeu('Seuls l\'organisateur de la salle et les R4, R5 et admins peuvent faire ça.');
+    return j;
+  }
+
   /** Exécute fn(etat) sous le verrou de la salle, puis sauvegarde/diffuse si demandé. */
   async sousVerrou(code, fn) {
     return avecVerrou(cleVerrouSalle(code), async () => {
@@ -135,16 +147,24 @@ class Moteur {
   // ------------------------------------------------------------------ salles
 
   async creerSalle({ organisateurId, miniJeuId, parametres, objet, dateObjet }) {
-    const org = await this.exigerOrganisateur(organisateurId);
+    const org = await prisma.joueur.findUnique({ where: { id: Number(organisateurId) } });
+    if (!org || org.actif === false || org.supprimeLe) throw new ErreurJeu('Compte inactif.');
     const mod = registre.obtenir(miniJeuId);
     if (!mod) throw new ErreurJeu('Mini-jeu inconnu.');
-    if (!OBJETS.includes(objet)) throw new ErreurJeu('Précise l\'objet de la partie : Conducteur ou VIP du train.');
-    dateObjet = validerDateObjet(dateObjet);
+    if (!OBJETS.includes(objet)) throw new ErreurJeu('Précise l\'objet de la partie : Conducteur du train, VIP du train ou Pour s\'amuser.');
+    if (Array.isArray(mod.objets) && !mod.objets.includes(objet)) {
+      throw new ErreurJeu(`${mod.nom} se joue uniquement « Pour s'amuser ».`);
+    }
+    if (!perms.peutLancerObjet(org, objet)) {
+      throw Object.assign(new ErreurJeu('Seuls les R4, R5 et admins peuvent lancer une partie pour le Conducteur ou le VIP. Choisis « Pour s\'amuser ».'), { statut: 403 });
+    }
+    // « Pour s'amuser » : aucun conducteur ni VIP n'est désigné, pas de jour J
+    dateObjet = OBJETS_DESIGNATION.includes(objet) ? validerDateObjet(dateObjet) : null;
     const params = validerParametres(mod, parametres);
     const code = await this.genererCode();
 
     const partie = await prisma.partie.create({
-      data: { code, miniJeu: mod.id, objet, dateObjet: new Date(`${dateObjet}T00:00:00Z`), parametres: params, organisateurId: org.id },
+      data: { code, miniJeu: mod.id, objet, dateObjet: dateObjet ? jourDeJeu.versDate(dateObjet) : null, parametres: params, organisateurId: org.id },
     });
 
     const etat = {
@@ -168,7 +188,8 @@ class Moteur {
     const r = await this.sousVerrou(code, async (etat) => {
       if (etat.joueurs[id]) return { deja: true };
       if (etat.phase !== 'attente') throw new ErreurJeu('La partie a déjà commencé : tu peux la suivre en spectateur.');
-      if (etat.ordre.length >= config.maxJoueursParSalle) throw new ErreurJeu('La salle est pleine.');
+      const max = Math.min(config.maxJoueursParSalle, registre.obtenir(etat.miniJeu)?.maxJoueurs || Infinity);
+      if (etat.ordre.length >= max) throw new ErreurJeu(`La salle est pleine (${max} joueurs maximum).`);
       etat.joueurs[id] = { pseudo: joueur.pseudo, statut: 'enJeu', tourElimination: null, pret: false };
       etat.ordre.push(id);
       await this.ecrire(etat);
@@ -184,7 +205,7 @@ class Moteur {
   /** Quitter la salle d'attente (ou en exclure quelqu'un de pas prêt, pour l'organisateur). */
   async desinscrire(code, joueurId, auteurId = joueurId) {
     const id = String(joueurId);
-    if (String(auteurId) !== id) await this.exigerOrganisateur(auteurId);
+    if (String(auteurId) !== id) await this.exigerMeneur(auteurId, code);
     const nb = await this.sousVerrou(code, async (etat) => {
       if (etat.phase !== 'attente') throw new ErreurJeu('La partie a commencé : impossible de quitter la liste.');
       if (!etat.joueurs[id]) return null;
@@ -216,7 +237,7 @@ class Moteur {
 
   /** L'organisateur fait sonner l'alerte chez tous les joueurs de la salle (une fois toutes les 10 s). */
   async alerter(code, auteurId) {
-    const org = await this.exigerOrganisateur(auteurId);
+    const org = await this.exigerMeneur(auteurId, code);
     await this.sousVerrou(code, async (etat) => {
       if (etat.phase !== 'attente') throw new ErreurJeu('La partie a déjà commencé.');
       if (etat.derniereAlerte && Date.now() - etat.derniereAlerte < 10000) throw new ErreurJeu('Alerte déjà envoyée, patiente quelques secondes.');
@@ -227,10 +248,11 @@ class Moteur {
   }
 
   async lancer(code, auteurId) {
-    await this.exigerOrganisateur(auteurId);
+    await this.exigerMeneur(auteurId, code);
     await this.sousVerrou(code, async (etat) => {
       if (etat.phase !== 'attente') throw new ErreurJeu('La partie est déjà lancée.');
-      if (etat.ordre.length < 2) throw new ErreurJeu('Il faut au moins 2 joueurs inscrits.');
+      const min = registre.obtenir(etat.miniJeu)?.minJoueurs || 2;
+      if (etat.ordre.length < min) throw new ErreurJeu(`Il faut au moins ${min} joueurs inscrits et prêts.`);
       const pasPrets = etat.ordre.filter((id) => !etat.joueurs[id].pret);
       if (pasPrets.length) {
         const noms = pasPrets.slice(0, 5).map((id) => etat.joueurs[id].pseudo).join(', ');
@@ -238,7 +260,10 @@ class Moteur {
       }
       const mod = this.module(etat);
       const joueurs = etat.ordre.map((id) => ({ id, pseudo: etat.joueurs[id].pseudo }));
-      etat.etatJeu = await mod.initialiser({ params: etat.params, joueurs, rng, outils: { prisma }, reglages: etat.reglagesOrga });
+      if (mod.libre) mod.verifierLancement?.({ params: etat.params, nbJoueurs: joueurs.length });
+      etat.etatJeu = await mod.initialiser({
+        params: etat.params, joueurs, rng, outils: { prisma }, reglages: etat.reglagesOrga, maintenant: Date.now(),
+      });
       etat.debutLe = Date.now();
 
       try {
@@ -252,6 +277,12 @@ class Moteur {
         });
       } catch (e) { console.error('[moteur] enregistrement du lancement', e.message); }
 
+      if (mod.libre) {
+        etat.phase = 'jeu';
+        etat.tour = 1;
+        await this.appliquerLibre(etat);
+        return;
+      }
       await this.demarrerTour(etat);
       await this.ecrire(etat);
       this.apresTransition(etat);
@@ -260,8 +291,16 @@ class Moteur {
 
   /** Bouton « suivant » de l'organisateur : termine le tour en cours ou lance le suivant. */
   async suivant(code, auteurId) {
-    await this.exigerOrganisateur(auteurId);
+    await this.exigerMeneur(auteurId, code);
     await this.sousVerrou(code, async (etat) => {
+      if (etat.phase === 'jeu') {
+        const mod = this.module(etat);
+        if (typeof mod.passer !== 'function') throw new ErreurJeu('Rien à faire passer maintenant.');
+        const r = mod.passer({ etat: etat.etatJeu, maintenant: Date.now(), rng });
+        if (r?.etat) etat.etatJeu = r.etat;
+        await this.appliquerLibre(etat);
+        return;
+      }
       if (etat.phase === 'tour') await this.resoudreTour(etat);
       else if (etat.phase === 'resultats') await this.apresResultats(etat);
       else throw new ErreurJeu('Rien à faire passer maintenant.');
@@ -281,7 +320,7 @@ class Moteur {
    * en salle d'attente ou sur l'écran des résultats. Le module valide via commandeOrganisateur().
    */
   async commandeOrga(code, auteurId, donnees) {
-    await this.exigerOrganisateur(auteurId);
+    await this.exigerMeneur(auteurId, code);
     await this.sousVerrou(code, async (etat) => {
       const mod = registre.obtenir(etat.miniJeu);
       if (typeof mod.commandeOrganisateur !== 'function') throw new ErreurJeu('Ce mini-jeu n\'a pas de réglage en cours de partie.');
@@ -301,7 +340,7 @@ class Moteur {
 
   /** L'organisateur commence à modifier un réglage entre deux tours : on suspend le compte à rebours. */
   async pauseReglage(code, auteurId) {
-    await this.exigerOrganisateur(auteurId);
+    await this.exigerMeneur(auteurId, code);
     await this.sousVerrou(code, async (etat) => {
       if (etat.phase !== 'resultats' || etat.pauseReglage || !etat.echeance || etat.gagnantAVenir) return;
       etat.pauseReglage = true;
@@ -312,7 +351,7 @@ class Moteur {
   }
 
   async arreter(code, auteurId) {
-    await this.exigerOrganisateur(auteurId);
+    await this.exigerMeneur(auteurId, code);
     await this.sousVerrou(code, async (etat) => {
       if (etat.phase === 'termine') return;
       etat.phase = 'termine';
@@ -341,6 +380,7 @@ class Moteur {
     const id = String(joueurId);
     let etat = await this.lireRapide(code);
     if (!etat) throw new ErreurJeu('Salle introuvable.');
+    if (registre.obtenir(etat.miniJeu)?.libre) return this.agirLibre(code, id, donnees);
     // le cache peut avoir quelques ms de retard au tout début d'un tour : on relit
     if (etat.phase !== 'tour' || Date.now() > etat.tourCourant.finMs) { this.cache.delete(code); etat = await this.exigerSalle(code); }
     if (etat.phase !== 'tour') throw new ErreurJeu('Aucun tour en cours.');
@@ -384,6 +424,119 @@ class Moteur {
       setTimeout(() => this.traiter(code).catch((e) => console.error('[moteur] fin anticipée', e)), DELAI_DERNIER_COUP_MS + 50).unref?.();
     }
     return { prive: res.prive ?? null, fini: res.fini, public: res.public ?? null };
+  }
+
+  // ------------------------------------------------------------------ jeux libres (ex. Loup-Garou)
+
+  /** Action d'un joueur dans un jeu libre : sous verrou de salle (peu de joueurs), le module vérifie tout. */
+  async agirLibre(code, id, donnees) {
+    return this.sousVerrou(code, async (etat) => {
+      if (etat.phase !== 'jeu') throw new ErreurJeu(etat.phase === 'attente' ? 'La partie n\'a pas encore commencé.' : 'La partie est terminée.');
+      if (!etat.joueurs[id]) throw new ErreurJeu('Tu ne participes pas à cette partie (spectateur).');
+      const r = this.module(etat).action({ etat: etat.etatJeu, joueurId: id, donnees: donnees ?? {}, maintenant: Date.now(), rng });
+      if (r?.etat) etat.etatJeu = r.etat;
+      await this.appliquerLibre(etat);
+      return { message: r?.message || null };
+    });
+  }
+
+  /**
+   * Après chaque changement d'un jeu libre (sous verrou) : statut des joueurs, échéance, fin de partie,
+   * sauvegarde, diffusion (vue publique + vues privées), et retrait des salons de discussion devenus interdits.
+   */
+  async appliquerLibre(etat) {
+    const mod = this.module(etat);
+    for (const id of etat.ordre) {
+      const st = mod.statutJoueur({ etat: etat.etatJeu, joueurId: id });
+      etat.joueurs[id].statut = st.vivant ? 'enJeu' : 'elimine';
+      etat.joueurs[id].tourElimination = st.vivant ? null : st.quand;
+    }
+    etat.tour = etat.etatJeu.numero || etat.tour;
+    etat.echeance = mod.echeance({ etat: etat.etatJeu }) || null;
+    const fin = mod.fin({ etat: etat.etatJeu });
+    if (fin) await this.terminerLibre(etat, fin);
+    else await this.ecrire(etat);
+    this.apresTransition(etat);
+    this.retirerDesSalonsInterdits(etat);
+  }
+
+  /** Un joueur qui perd l'accès à un salon (loup mort…) cesse immédiatement d'en recevoir les messages. */
+  retirerDesSalonsInterdits(etat) {
+    const mod = this.module(etat);
+    if (!this.io || !mod.salons) return;
+    for (const salon of mod.salons) {
+      for (const id of etat.ordre) {
+        if (!mod.droitsChat({ etat: etat.etatJeu, joueurId: id, salon }).lire) this.io.in(`joueur:${id}`).socketsLeave(`chat:jeu:${etat.code}:${salon}`);
+      }
+    }
+  }
+
+  async terminerLibre(etat, fin) {
+    etat.phase = 'termine';
+    etat.finLe = Date.now();
+    etat.echeance = null;
+    etat.resultat = { camp: fin.camp, libelle: fin.libelle, gagnants: fin.gagnants.map((id) => ({ id, pseudo: etat.joueurs[id]?.pseudo })) };
+    etat.gagnant = null; // jeu d'équipe : pas de gagnant unique (le classement des victoires n'est pas modifié)
+    await this.ecrire(etat);
+    await this.archiver(etat);
+    const gagnants = fin.gagnants.map(Number);
+    try {
+      await prisma.$transaction([
+        prisma.partie.update({
+          where: { id: etat.partieId },
+          data: { statut: 'TERMINEE', dateFin: new Date(), nbTours: fin.numero || etat.tour, resultat: etat.resultat },
+        }),
+        prisma.participation.updateMany({ where: { partieId: etat.partieId, joueurId: { in: gagnants } }, data: { positionFinale: 1, tourAtteint: fin.numero || 0 } }),
+        prisma.participation.updateMany({ where: { partieId: etat.partieId, joueurId: { notIn: gagnants } }, data: { positionFinale: 2, tourAtteint: fin.numero || 0 } }),
+      ]);
+    } catch (e) { console.error('[moteur] enregistrement de la fin (jeu libre)', e.message); }
+  }
+
+  /** Exclure un joueur ABSENT pendant un jeu libre (organisateur, R4, R5, admins) : il est considéré comme mort. */
+  async exclureEnJeu(code, joueurId, auteurId) {
+    await this.exigerMeneur(auteurId, code);
+    const id = String(joueurId);
+    if ((await this.connectes(code)).has(id)) throw new ErreurJeu('Ce joueur est connecté : on ne peut exclure qu\'un joueur absent.');
+    await this.sousVerrou(code, async (etat) => {
+      const mod = this.module(etat);
+      if (etat.phase !== 'jeu' || typeof mod.exclure !== 'function') throw new ErreurJeu('On ne peut exclure un joueur que pendant la partie.');
+      const r = mod.exclure({ etat: etat.etatJeu, joueurId: id, maintenant: Date.now() });
+      if (r?.etat) etat.etatJeu = r.etat;
+      await this.appliquerLibre(etat);
+    });
+  }
+
+  /** Joueurs dont la page de cette salle est ouverte (toutes instances). */
+  async connectes(code) {
+    if (!this.io) return new Set();
+    try {
+      const sockets = await this.io.in(`salle:${code}`).fetchSockets();
+      return new Set(sockets.map((s) => s.data?.joueur?.id).filter(Boolean));
+    } catch { return new Set(); }
+  }
+
+  /** Vue privée d'un joueur dans un jeu libre (null si spectateur, jeu classique ou salle d'attente). */
+  async vuePrivee(etatOuCode, joueurId) {
+    const etat = typeof etatOuCode === 'string' ? await this.lire(etatOuCode) : etatOuCode;
+    if (!etat || !etat.etatJeu) return null;
+    const mod = registre.obtenir(etat.miniJeu);
+    if (!mod?.libre || etat.phase === 'attente') return null;
+    return mod.vuePrivee({ etat: etat.etatJeu, joueurId: String(joueurId) });
+  }
+
+  /**
+   * Droits d'un joueur sur un salon de discussion d'une salle :
+   *  salon 'village' = chat de la salle ; autres salons = ceux du module (ex. 'loups', 'morts').
+   * Hors jeu libre en cours, le chat de la salle est ouvert à tous et les autres salons n'existent pas.
+   */
+  async droitsChat(code, salon, joueurId) {
+    const etat = await this.lire(code);
+    if (!etat) return { lire: false, ecrire: false, raison: 'Cette salle n\'existe plus.' };
+    const mod = registre.obtenir(etat.miniJeu);
+    const enJeu = mod?.libre && etat.etatJeu && etat.phase !== 'attente' && !etat.annulee;
+    if (salon === 'village' && !enJeu) return { lire: true, ecrire: true };
+    if (!enJeu || (salon !== 'village' && !mod.salons?.includes(salon))) return { lire: false, ecrire: false, raison: 'Salon indisponible.' };
+    return mod.droitsChat({ etat: etat.etatJeu, joueurId: String(joueurId), salon });
   }
 
   // ------------------------------------------------------------------ transitions (sous verrou)
@@ -555,6 +708,13 @@ class Moteur {
         }),
       ]);
     } catch (e) { console.error('[moteur] enregistrement du gagnant', e.message); }
+
+    // Conducteur / VIP : le gagnant remplace la personne déjà désignée pour ce rôle et ce jour J
+    if (OBJETS_DESIGNATION.includes(etat.objet) && etat.dateObjet) {
+      try {
+        await designations.attribuerGagnant({ objet: etat.objet, jourJ: etat.dateObjet, joueurId: gagnantId, partieId: etat.partieId });
+      } catch (e) { console.error('[moteur] désignation du gagnant', e.message); }
+    }
   }
 
   /** Retire la salle des salles actives ; l'état reste lisible quelques heures (écran du gagnant). */
@@ -591,6 +751,14 @@ class Moteur {
     await this.sousVerrou(code, async (etat) => {
       const maintenant = Date.now();
       let change = false;
+      if (etat.phase === 'jeu') {
+        if (etat.echeance && maintenant >= etat.echeance) {
+          const r = this.module(etat).avancer({ etat: etat.etatJeu, maintenant, rng });
+          if (r?.etat) etat.etatJeu = r.etat;
+          await this.appliquerLibre(etat);
+        } else if (etat.echeance && !this.minuteurs.has(code)) this.programmer(code, etat.echeance);
+        return;
+      }
       if (etat.phase === 'tour') {
         const tc = etat.tourCourant;
         let tousOntJoue = false;
@@ -635,6 +803,8 @@ class Moteur {
   async vueClient(etatOuCode) {
     const etat = typeof etatOuCode === 'string' ? await this.lire(etatOuCode) : etatOuCode;
     if (!etat) return null;
+    const modBase = registre.obtenir(etat.miniJeu);
+    if (modBase?.libre) return this.vueClientLibre(etat, modBase);
     const mod = this.module(etat);
     const base = registre.obtenir(etat.miniJeu);
     let tourCourant = null;
@@ -667,6 +837,28 @@ class Moteur {
     };
   }
 
+  /** Vue de la salle pour un jeu libre : la vue publique du module, jamais son état interne. */
+  async vueClientLibre(etat, mod) {
+    const enJeu = etat.etatJeu && etat.phase !== 'attente';
+    const connectes = enJeu ? await this.connectes(etat.code) : null;
+    return {
+      code: etat.code, phase: etat.phase,
+      miniJeu: {
+        id: mod.id, nom: mod.nom, icone: mod.icone || '🎮', description: mod.description, libre: true, actionRequise: false,
+        minJoueurs: mod.minJoueurs || 2, maxJoueurs: mod.maxJoueurs || null,
+        regles: etat.phase === 'attente' ? this.regles(mod, etat.params) : undefined,
+        libelles: Object.fromEntries((mod.parametres || []).map((p) => [p.cle, p.libelle])),
+      },
+      jeuActif: { id: mod.id, nom: mod.nom, actionRequise: false },
+      params: etat.params, organisateur: etat.organisateur, objet: etat.objet || null, dateObjet: etat.dateObjet || null,
+      joueurs: etat.ordre.map((id) => ({ id, pseudo: etat.joueurs[id].pseudo, pret: etat.joueurs[id].pret, statut: etat.joueurs[id].statut })),
+      tour: etat.tour, annulee: etat.annulee, gagnant: null, resultat: etat.resultat || null,
+      vue: enJeu ? mod.vuePublique({ etat: etat.etatJeu, connectes }) : null,
+      actionsMeneur: enJeu && etat.phase === 'jeu' && mod.actionsMeneur ? mod.actionsMeneur({ etat: etat.etatJeu }) : [],
+      echeance: etat.echeance, maintenant: Date.now(),
+    };
+  }
+
   /** Règles du mini-jeu avec les paramètres de la partie (salle d'attente). */
   regles(mod, params) {
     try { return typeof mod.regles === 'function' ? mod.regles(params).filter(Boolean).map(String) : [mod.description]; }
@@ -675,6 +867,11 @@ class Moteur {
 
   async diffuserEtat(etat) {
     this.emettre(`salle:${etat.code}`, 'salle:etat', await this.vueClient(etat));
+    // jeu libre : chaque joueur reçoit SA vue privée, envoyée à lui seul (salon personnel « joueur:<id> »)
+    const mod = registre.obtenir(etat.miniJeu);
+    if (mod?.libre && etat.etatJeu && etat.phase !== 'attente') {
+      for (const id of etat.ordre) this.emettre(`joueur:${id}`, 'jeu:prive', { code: etat.code, vue: mod.vuePrivee({ etat: etat.etatJeu, joueurId: id }) });
+    }
   }
 
   /**
@@ -717,4 +914,5 @@ class Moteur {
 module.exports = new Moteur();
 module.exports.Moteur = Moteur;
 module.exports.OBJETS = OBJETS;
+module.exports.OBJETS_DESIGNATION = OBJETS_DESIGNATION;
 module.exports.aujourdhui = aujourdhui;
