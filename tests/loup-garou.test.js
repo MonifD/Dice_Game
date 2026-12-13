@@ -174,14 +174,16 @@ test('amoureux : l\'un meurt, l\'autre meurt de chagrin ; couple mixte seul = vi
   assert.deepStrictEqual(p2.e.fin.gagnants.sort(), [p2.par.LOUP[0], p2.par.VILLAGEOIS[0]].sort());
 });
 
-test('victoire : village si plus de loups, loups s\'ils sont aussi nombreux, égalité si tout le monde meurt', () => {
+test('victoire : village si plus de loups, loups seulement s\'il ne reste plus de villageois, égalité si tout le monde meurt', () => {
   const a = partie(6);
   a.par.LOUP.forEach((id) => { a.e.joueurs[id].vivant = false; });
   assert.ok(L.verifierVictoire(a.e, T()) && a.e.fin.camp === 'village');
   assert.ok(a.e.fin.gagnants.every((id) => a.e.joueurs[id].role !== 'LOUP'));
   const b = partie(6);
   ['VILLAGEOIS', 'VOYANTE'].forEach((r) => { b.e.joueurs[b.par[r][0]].vivant = false; });
-  assert.ok(L.verifierVictoire(b.e, T()) && b.e.fin.camp === 'loups', '2 loups contre 2 villageois');
+  assert.ok(!L.verifierVictoire(b.e, T()), '2 loups contre 2 villageois : la partie continue');
+  ['SORCIERE', 'CHASSEUR'].forEach((r) => { b.e.joueurs[b.par[r][0]].vivant = false; });
+  assert.ok(L.verifierVictoire(b.e, T()) && b.e.fin.camp === 'loups', 'plus aucun villageois : les loups gagnent');
   const c = partie(6);
   c.e.ordre.forEach((id) => { c.e.joueurs[id].vivant = false; });
   assert.ok(L.verifierVictoire(c.e, T()) && c.e.fin.camp === 'egalite' && !c.e.fin.gagnants.length);
