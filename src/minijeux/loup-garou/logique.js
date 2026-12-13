@@ -319,7 +319,8 @@ function verifierVictoire(e, maintenant) {
   if (!v.length) camp = 'egalite';
   else if (coupleMixte && v.length === 2 && couple.every((id) => v.includes(id))) { camp = 'amoureux'; gagnants = [...couple]; }
   else if (!loups.length) { camp = 'village'; gagnants = e.ordre.filter((id) => e.joueurs[id].role !== 'LOUP' && !(coupleMixte && couple.includes(id))); }
-  else if (loups.length >= autres.length) { camp = 'loups'; gagnants = e.ordre.filter((id) => e.joueurs[id].role === 'LOUP'); }
+  // Règle officielle : les loups gagnent seulement quand il ne reste plus aucun villageois vivant.
+  else if (!autres.length) { camp = 'loups'; gagnants = e.ordre.filter((id) => e.joueurs[id].role === 'LOUP'); }
   if (!camp) return false;
   const libelles = {
     village: '🧑‍🌾 Les Villageois gagnent !', loups: '🐺 Les Loups-Garous gagnent !',

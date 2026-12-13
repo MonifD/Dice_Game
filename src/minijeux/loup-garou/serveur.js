@@ -39,7 +39,7 @@ module.exports = {
     `La nuit, chaque rôle agit à son tour (${p.dureeNuit} s chacun) : ${p.cupidon ? 'Cupidon (1re nuit), ' : ''}${p.salvateur ? 'Salvateur, ' : ''}Voyante, Loups-Garous, Sorcière. Pas d'action avant la fin du minuteur = il ne se passe rien. Le chat du village est fermé la nuit.`,
     `Le jour : annonce des morts, débat (${Math.round(p.dureeDebat / 60 * 10) / 10} min) puis vote (${p.dureeVote} s). Le plus de voix est éliminé ; en cas d'égalité, second vote entre les ex aequo, puis personne.`,
     'Les morts deviennent spectateurs et discutent dans le Cimetière, invisible des vivants. Les loups ont leur propre salon secret.',
-    'Victoire : Villageois si tous les loups sont morts ; Loups s\'ils sont au moins aussi nombreux que les villageois ; Amoureux d\'un camp différent s\'ils restent seuls.',
+    'Victoire : Villageois si tous les loups sont morts ; Loups s\'il ne reste plus aucun villageois vivant ; Amoureux d\'un camp différent s\'ils restent seuls.',
     ...Object.values(L.ROLES).map((r) => `${r.icone} ${r.nom} : ${r.description}`),
   ],
 
